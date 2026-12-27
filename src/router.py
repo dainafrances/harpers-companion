@@ -1328,11 +1328,14 @@ async def generate_companion_reply(
     discord_channel_id: int | None = None,
 ) -> CompanionResponse:
     primary_model = os.getenv("MODEL_PRIMARY", DEFAULT_MODEL).strip()
-    # Require the already-existing continuity audit for alternate-model replies.
     model = room_reply_model(primary_model=primary_model, guild_id=discord_guild_id,
-                             channel_id=discord_channel_id) if not is_dm and continuity_auditor_context else primary_model
+                             channel_id=discord_channel_id) if not is_dm else primary_model
     private_provider = model != primary_model
     if private_provider:
+        # An empty cross-room packet is normal on some turns. Keep the same
+        # privacy reviewer active on alternate-model replies regardless.
+        if not continuity_auditor_context:
+            continuity_auditor_context = "No imported continuity events were supplied for this reply."
         print(f"[MODEL_ROUTE] guild_id={discord_guild_id} channel_id={discord_channel_id} reply_model={model}")
     status_enabled = _status_enabled(speaker_is_owner)
     # Image selection has its own current-room-only context after reply auditing.

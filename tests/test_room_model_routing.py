@@ -41,9 +41,10 @@ class RoomModelTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(call.kwargs['extra_body']['provider']['data_collection'], 'deny')
             self.assertTrue(call.kwargs['extra_body']['provider']['zdr'])
 
-    async def test_no_override_without_existing_auditor(self):
-        create = AsyncMock(return_value=completion("Hello"))
+    async def test_override_without_imported_events_still_uses_primary_auditor(self):
+        create = AsyncMock(side_effect=[completion("Hello"), completion(json.dumps({"decision": "ALLOW", "reason_codes": []}))])
         client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
         with patch.dict(os.environ, {"MODEL_PRIMARY": PRIMARY, "MODEL_ROOM_OVERRIDES": json.dumps(ROUTES)}), patch.object(router, "_client", client), patch.object(router, "build_system_prompt", return_value="IDENTITY"):
             await router.generate_companion_reply(user_text="Hello", history=[], latest_journal=None, is_dm=False, speaker_name="Daina", speaker_is_owner=True, discord_guild_id=101, discord_channel_id=201)
-        self.assertEqual(create.await_args.kwargs['model'], PRIMARY)
+        self.assertEqual([call.kwargs['model'] for call in create.await_args_list], [ALTERNATE, PRIMARY])
+        self.assertIn("No imported continuity events", str(create.await_args_list[1].kwargs['messages']))
