@@ -32,8 +32,16 @@ class RoomModelTests(unittest.IsolatedAsyncioTestCase):
         create = AsyncMock(side_effect=[completion("Draft"), audit("REJECT"), completion("Safe reply"), audit("ALLOW")])
         client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
         with patch.dict(os.environ, {"MODEL_PRIMARY": PRIMARY, "MODEL_ROOM_OVERRIDES": json.dumps(ROUTES), "PRIVACY_AUDIT_MODEL": ""}), patch.object(router, "_client", client), patch.object(router, "build_system_prompt", return_value="IDENTITY"):
-            response = await router.generate_companion_reply(user_text="Hello", history=[], latest_journal="A fictional journal", is_dm=False, speaker_name="Daina", speaker_is_owner=True, continuity_writer_context="Fictional silver kite", continuity_auditor_context="Fictional confidentiality evidence", discord_guild_id=101, discord_channel_id=201)
+            response = await router.generate_companion_reply(user_text="Hello", history=[], latest_journal="A fictional journal", is_dm=False, speaker_name="Daina", speaker_is_owner=True, continuity_writer_context="Fictional silver kite", continuity_auditor_context="Fictional confidentiality evidence", discord_guild_id=101, discord_channel_id=201, discord_continuity_zone="cabin")
         self.assertEqual(response.reply_text, "Safe reply")
+        for call in (create.await_args_list[1], create.await_args_list[3]):
+            prompt = call.kwargs["messages"][0]["content"]
+            self.assertIn(router.PRIVACY_AUDITOR_SYSTEM, prompt)
+            self.assertIn("The Cabin is a private group", prompt)
+            self.assertIn("Keep every existing confidentiality", prompt)
+        self.assertEqual(router._private_room_audit_system("nest"), router.PRIVACY_AUDITOR_SYSTEM)
+        self.assertEqual(router._private_room_audit_system(None), router.PRIVACY_AUDITOR_SYSTEM)
+        self.assertIn("The Harpers is private", router._private_room_audit_system("harpers"))
         self.assertEqual([call.kwargs['model'] for call in create.await_args_list], [ALTERNATE, PRIMARY, ALTERNATE, PRIMARY])
         self.assertIn("Fictional silver kite", str(create.await_args_list[0].kwargs['messages']))
         self.assertNotIn("Fictional silver kite", str(create.await_args_list[2].kwargs['messages']))

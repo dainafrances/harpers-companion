@@ -1072,6 +1072,7 @@ async def handle_chat_message(
                 getattr(message.author, "display_name", None)
                 or getattr(message.author, "name", "unknown")
             )
+            reply_zone = _continuity_zone_for_message(message, is_dm=is_dm)
             response = await generate_companion_reply(
                 user_text=payload,
                 history=history,
@@ -1099,6 +1100,7 @@ async def handle_chat_message(
                 paint_allowed=not message.author.bot and not in_bedroom(message),
                 discord_guild_id=getattr(message.guild, "id", None),
                 discord_channel_id=getattr(message.channel, "id", None),
+                discord_continuity_zone=reply_zone.value if reply_zone is not None else None,
             )
 
         # String compatibility keeps older tests/extensions safe while callers
