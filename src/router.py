@@ -33,6 +33,25 @@ LOCAL_HISTORY_TIME_OPEN = "[LOCAL ROOM HISTORY TIME]"
 LOCAL_HISTORY_TIME_CLOSE = "[END LOCAL ROOM HISTORY TIME]"
 SUPPORTED_REASONING_EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh"}
 DEFAULT_MODEL = "openai/gpt-5.6-sol"
+
+
+def room_reply_model(*, primary_model: str, guild_id: int | None, channel_id: int | None) -> str:
+    """Only an exact configured guild/channel pair can select an alternate model."""
+    if type(guild_id) is not int or type(channel_id) is not int:
+        return primary_model
+    try:
+        configured = json.loads(os.getenv("MODEL_ROOM_OVERRIDES", "{}"))
+    except (TypeError, ValueError):
+        return primary_model
+    if not isinstance(configured, dict) or any(
+        not isinstance(key, str) or not re.fullmatch(r"[1-9][0-9]*:[1-9][0-9]*", key)
+        or not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.:-]+", value)
+        for key, value in configured.items()
+    ):
+        return primary_model
+    return configured.get(f"{guild_id}:{channel_id}", primary_model)
+
+
 MAX_REACTIONS_PER_MESSAGE = 3
 PRIVACY_AUDIT_MAX_TOKENS = 512
 PRIVACY_AUDIT_ATTEMPTS = 2
@@ -670,7 +689,9 @@ async def _generate_writer_candidate(
     follow_up_tools: list[dict[str, Any]] | None = None,
     status_enabled: bool = False,
     paint_enabled: bool = False,
+    private_provider: bool = False,
 ) -> CompanionResponse:
+    provider_options = {"extra_body": {"provider": {"require_parameters": True, "data_collection": "deny", "zdr": True}}} if private_provider else {}
     selected_tools = (
         _available_tools(status_enabled=status_enabled, paint_enabled=paint_enabled)
         if tools is None else tools
@@ -686,6 +707,7 @@ async def _generate_writer_candidate(
         max_tokens=_reply_token_limit(),
         reasoning_effort=_reasoning_effort(),
         tools=selected_tools,
+        **provider_options,
     )
 
     message = response.choices[0].message
@@ -729,6 +751,7 @@ async def _generate_writer_candidate(
                 max_tokens=_reply_token_limit(),
                 reasoning_effort=_reasoning_effort(),
                 tools=continuation_tools,
+                **provider_options,
             )
             message = response.choices[0].message
             posted = paintbox.requested_posts(getattr(message, "tool_calls", None), painted)
@@ -1204,6 +1227,8 @@ async def _enforce_continuity_privacy(
     speaker_is_owner: bool,
     direct_owner_message_text: str | None,
     couple_private_contents: tuple[str, ...],
+    audit_model: str | None = None,
+    private_provider: bool = False,
 ) -> CompanionResponse:
     """Audit Colin's judgement; keep rejected drafts private and answer safely."""
     if _candidate_is_empty(response):
@@ -1213,7 +1238,7 @@ async def _enforce_continuity_privacy(
         try:
             audit = await _audit_continuity_candidate(
                 response,
-                model=model,
+                model=audit_model or model,
                 user_text=user_text,
                 allowed_context=writer_context,
                 auditor_context=auditor_context,
@@ -1252,6 +1277,7 @@ async def _enforce_continuity_privacy(
                 model=model,
                 messages=_messages_with_privacy_correction(writer_messages),
                 tools=[],
+                private_provider=private_provider,
             )
         except Exception:
             _privacy_log(
@@ -1298,8 +1324,16 @@ async def generate_companion_reply(
     continuity_couple_private_contents: tuple[str, ...] = (),
     direct_owner_message_text: str | None = None,
     paint_allowed: bool = False,
+    discord_guild_id: int | None = None,
+    discord_channel_id: int | None = None,
 ) -> CompanionResponse:
-    model = os.getenv("MODEL_PRIMARY", DEFAULT_MODEL).strip()
+    primary_model = os.getenv("MODEL_PRIMARY", DEFAULT_MODEL).strip()
+    # Require the already-existing continuity audit for alternate-model replies.
+    model = room_reply_model(primary_model=primary_model, guild_id=discord_guild_id,
+                             channel_id=discord_channel_id) if not is_dm and continuity_auditor_context else primary_model
+    private_provider = model != primary_model
+    if private_provider:
+        print(f"[MODEL_ROUTE] guild_id={discord_guild_id} channel_id={discord_channel_id} reply_model={model}")
     status_enabled = _status_enabled(speaker_is_owner)
     # Image selection has its own current-room-only context after reply auditing.
     paint_enabled = paint_allowed and paintbox.paintbox_enabled()
@@ -1384,6 +1418,7 @@ async def generate_companion_reply(
         follow_up_tools=[] if continuity_auditor_context else None,
         status_enabled=status_enabled,
         paint_enabled=False,
+        private_provider=private_provider,
     )
 
     # Current-room speech is routine comparison evidence. It prevents material
@@ -1410,11 +1445,13 @@ async def generate_companion_reply(
             speaker_is_owner=speaker_is_owner,
             direct_owner_message_text=direct_owner_message_text,
             couple_private_contents=continuity_couple_private_contents,
+            audit_model=primary_model,
+            private_provider=private_provider,
         )
 
     candidate = await _enforce_public_status_privacy(
         candidate,
-        model=model,
+        model=primary_model,
         source_evidence={
             "current_user_message": user_text,
             "current_room_history": history,
@@ -1451,13 +1488,13 @@ async def generate_companion_reply(
     notice = None
     if paint_enabled and reply_text:
         images, notice = await _select_painted_images(
-            model=model, user_text=user_text, history=history, source_evidence=image_evidence,
+            model=primary_model, user_text=user_text, history=history, source_evidence=image_evidence,
         )
     if invalid_tag and not images and notice is None:
         # A selector may have made a preview and then chosen not to share it.
         notice = "No image was posted." if paint_enabled else "No image was created."
     if notice and await _audit_paintbox_action(
-        notice, model=model, stage="audit_current_room_image_notice", source_evidence=image_evidence,
+        notice, model=primary_model, stage="audit_current_room_image_notice", source_evidence=image_evidence,
     ):
         reply_text = f"{reply_text}\n\n{notice}" if reply_text else notice
     return CompanionResponse(

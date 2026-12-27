@@ -1097,6 +1097,8 @@ async def handle_chat_message(
                 ),
                 # Painting is for people, not bot-to-bot exchanges (keeps cost loops out).
                 paint_allowed=not message.author.bot and not in_bedroom(message),
+                discord_guild_id=getattr(message.guild, "id", None),
+                discord_channel_id=getattr(message.channel, "id", None),
             )
 
         # String compatibility keeps older tests/extensions safe while callers
