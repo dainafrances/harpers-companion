@@ -10,6 +10,7 @@ from src import router
 PRIMARY = "example/primary"
 ALTERNATE = "google/gemma-4-26b-a4b-it"
 ROUTES = {"101:201": ALTERNATE, "102:202": ALTERNATE}
+PRIVATE_ROUTES = {"101:201": "cabin", "102:202": "harpers"}
 
 
 def completion(text):
@@ -27,11 +28,18 @@ class RoomModelTests(unittest.IsolatedAsyncioTestCase):
             with patch.dict(os.environ, {"MODEL_ROOM_OVERRIDES": invalid}):
                 self.assertEqual(router.room_reply_model(primary_model=PRIMARY, guild_id=101, channel_id=201), PRIMARY)
 
+    def test_private_review_requires_exact_route_and_matching_trusted_zone(self):
+        with patch.dict(os.environ, {"PRIVATE_REVIEW_ROOM_ROUTES": json.dumps(PRIVATE_ROUTES)}):
+            for guild, channel, zone, expected in ((101,201,"cabin","cabin"), (102,202,"harpers","harpers"), (101,202,"cabin",None), (101,201,"harpers",None), (101,203,"cabin",None), (None,201,"cabin",None)):
+                self.assertEqual(router._configured_private_review_zone(guild_id=guild, channel_id=channel, trusted_zone=zone), expected)
+        with patch.dict(os.environ, {"PRIVATE_REVIEW_ROOM_ROUTES": '{"101:201":"cabin","bad":"harpers"}'}):
+            self.assertIsNone(router._configured_private_review_zone(guild_id=101, channel_id=201, trusted_zone="cabin"))
+
     async def test_context_preserved_and_auditor_not_switched(self):
         audit = lambda decision: completion(json.dumps({"decision": decision, "reason_codes": ["EXPLICIT_CONFIDENCE"] if decision == "REJECT" else []}))
         create = AsyncMock(side_effect=[completion("Draft"), audit("REJECT"), completion("Safe reply"), audit("ALLOW")])
         client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
-        with patch.dict(os.environ, {"MODEL_PRIMARY": PRIMARY, "MODEL_ROOM_OVERRIDES": json.dumps(ROUTES), "PRIVACY_AUDIT_MODEL": ""}), patch.object(router, "_client", client), patch.object(router, "build_system_prompt", return_value="IDENTITY"):
+        with patch.dict(os.environ, {"MODEL_PRIMARY": PRIMARY, "MODEL_ROOM_OVERRIDES": json.dumps(ROUTES), "PRIVATE_REVIEW_ROOM_ROUTES": json.dumps(PRIVATE_ROUTES), "PRIVACY_AUDIT_MODEL": ""}), patch.object(router, "_client", client), patch.object(router, "build_system_prompt", return_value="IDENTITY"):
             response = await router.generate_companion_reply(user_text="Hello", history=[], latest_journal="A fictional journal", is_dm=False, speaker_name="Daina", speaker_is_owner=True, continuity_writer_context="Fictional silver kite", continuity_auditor_context="Fictional confidentiality evidence", discord_guild_id=101, discord_channel_id=201, discord_continuity_zone="cabin")
         self.assertEqual(response.reply_text, "Safe reply")
         for call in (create.await_args_list[1], create.await_args_list[3]):
@@ -39,6 +47,8 @@ class RoomModelTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(router.PRIVACY_AUDITOR_SYSTEM, prompt)
             self.assertIn("The Cabin is a private group", prompt)
             self.assertIn("Keep every existing confidentiality", prompt)
+            self.assertIn("not evidence that a specific confidence was disclosed", prompt)
+            self.assertIn("Retain all existing rejection criteria", prompt)
         self.assertEqual(router._private_room_audit_system("nest"), router.PRIVACY_AUDITOR_SYSTEM)
         self.assertEqual(router._private_room_audit_system(None), router.PRIVACY_AUDITOR_SYSTEM)
         self.assertIn("The Harpers is private", router._private_room_audit_system("harpers"))
